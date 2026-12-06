@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b0308">
 <title>Lily &amp; Peony Bouquet</title>
 <style>
-  html,body{margin:0;height:100%;background:radial-gradient(ellipse at 50% 38%,#1b0711 0%,#0a0308 55%,#000 100%);overflow:hidden;overscroll-behavior:none}
-  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  html,body{margin:0;height:100%;background:radial-gradient(ellipse at 50% 38%,#1b0711 0%,#0a0308 55%,#000 100%);overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  canvas:active{cursor:grabbing}
 </style>
 </head>
 <body>
@@ -16,7 +18,7 @@
 const TAU = Math.PI * 2;
 const COARSE = matchMedia('(pointer: coarse)').matches;
 const cv = document.getElementById('gl');
-const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+const gl = cv.getContext('webgl', { antialias: !COARSE, alpha: false, preserveDrawingBuffer: !COARSE, powerPreference: 'high-performance' });
 
 let _s = 20261110;
 function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
@@ -30,7 +32,7 @@ const LIGHT = norm([-0.35, 0.55, 0.78]);
 
 const PTS = [], HAIR = [], CONN = [];
 const surfSamples = [];
-const POINT_KEEP = COARSE ? 0.6 : 1;   // lighter point cloud on phones
+const POINT_KEEP = COARSE ? 0.55 : 1;   // lighter point cloud on phones
 let putN = 0;
 function put(arr, p, c, v, seed, flag) {
   if (arr === PTS && POINT_KEEP < 1) {
@@ -337,7 +339,7 @@ function buildScene() {
   const bins = new Map(), bh = 0.022;
   surfSamples.forEach((p, i) => { const k = Math.floor(p[1] / bh); if (!bins.has(k)) bins.set(k, []); bins.get(k).push(i); });
   let made = 0, guard = 0;
-  while (made < 6000 && guard++ < 200000) {
+  while (made < (COARSE ? 3200 : 6000) && guard++ < 200000) {
     const a = surfSamples[rand() * surfSamples.length | 0];
     const row = bins.get(Math.floor(a[1] / bh) + (rand() * 3 | 0) - 1); if (!row) continue;
     const b = surfSamples[row[rand() * row.length | 0]], dx = Math.abs(a[0] - b[0]);
@@ -364,12 +366,16 @@ vec3 flow(vec3 p, float t){
 void main(){
   float s = aSF.x, tip = aSF.y;
   vec3 p = aPos;
+  ${COARSE ? '' : `
   p += 0.045 * flow(p, uT);                                   // slow breathing wobble
   p += 0.012 * flow(p*3.7 + 4.0, uT*1.9);                     // finer ripple over the surface
   p += 0.0035 * vec3(sin(uT*2.3 + s*90.0), cos(uT*2.9 + s*70.0), sin(uT*1.7 + s*50.0));  // grain shimmer
-  vec3 hv = aVec * uHair * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
-  hv += length(aVec) * 0.4 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
-  p += tip * hv;
+  `}
+  if (uHair > 0.0) {                                          // only hair lines pay for wind
+    vec3 hv = aVec * uHair * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
+    hv += length(aVec) * 0.4 * vec3(sin(uT*2.1 + s*61.0), cos(uT*1.7 + s*47.0), sin(uT*1.3 + s*29.0));
+    p += tip * hv;
+  }
   vec3 q = uR * p;
   float w = 6.0 - q.z;
   gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
@@ -396,21 +402,112 @@ function bind(o) {
 
 let W, H, DPR;
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+  const nd = Math.min(window.devicePixelRatio || 1, COARSE ? 1.6 : 2);
+  const nw = innerWidth, nh = innerHeight;
+  if (nw === W && nh === H && nd === DPR) return;
+  DPR = nd; W = nw; H = nh; cv.width = W * DPR; cv.height = H * DPR;
   gl.viewport(0, 0, cv.width, cv.height);
 }
-addEventListener('resize', resize); resize();
+let resizePending = false;
+function scheduleResize() {
+  if (resizePending) return;
+  resizePending = true;
+  requestAnimationFrame(() => { resizePending = false; resize(); });
+}
+addEventListener('resize', scheduleResize);
+addEventListener('orientationchange', scheduleResize);
+if (window.visualViewport) visualViewport.addEventListener('resize', scheduleResize);
+resize();
 
 const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
-addEventListener('pointermove', e => { mouse.tx = e.clientX / W * 2 - 1; mouse.ty = e.clientY / H * 2 - 1; });
+const drag = { x: 0, y: 0, tx: 0, ty: 0 };
+const zoom = { v: 1, t: 1 };
+const ZMIN = 0.8, ZMAX = 1.8;
+const YAW_LIMIT = 1.7, PITCH_LIMIT = 0.9;
+
+function resetView() { zoom.t = 1; drag.tx = 0; drag.ty = 0; }
+
+const pointers = new Map();
+let pinchDist = 0, pinchZoom = 1, lastTap = 0, tap = null;
+
+function pinchInfo() {
+  const it = pointers.values();
+  const a = it.next().value, b = it.next().value;
+  return { a, b, dist: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
+cv.addEventListener('pointerdown', e => {
+  try { cv.setPointerCapture(e.pointerId); } catch {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) {
+    tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+  } else {
+    tap = null;
+  }
+  if (pointers.size === 2) {
+    const p = pinchInfo();
+    pinchDist = p.dist; pinchZoom = zoom.t;
+  }
+  e.preventDefault();
+});
+
+addEventListener('pointermove', e => {
+  // Mouse hover parallax while not dragging.
+  if (e.pointerType === 'mouse' && !pointers.has(e.pointerId)) {
+    mouse.tx = e.clientX / W * 2 - 1; mouse.ty = e.clientY / H * 2 - 1;
+    return;
+  }
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+
+  if (pointers.size === 1) {
+    drag.tx = clamp(drag.tx + dx * 0.008, -YAW_LIMIT, YAW_LIMIT);
+    drag.ty = clamp(drag.ty + dy * 0.008, -PITCH_LIMIT, PITCH_LIMIT);
+    if (tap && tap.id === e.pointerId && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 12) tap.moved = true;
+  } else if (pointers.size >= 2 && pinchDist > 0) {
+    zoom.t = clamp(pinchZoom * pinchInfo().dist / pinchDist, ZMIN, ZMAX);
+  }
+});
+
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchDist = 0;
+  if (e.type === 'pointerup' && tap && tap.id === e.pointerId && !tap.moved && performance.now() - tap.t < 280) {
+    const now = performance.now();
+    if (now - lastTap < 320) { resetView(); lastTap = 0; }
+    else lastTap = now;
+  }
+  if (tap && tap.id === e.pointerId) tap = null;
+}
+addEventListener('pointerup', endPointer);
+addEventListener('pointercancel', endPointer);
+addEventListener('blur', () => { pointers.clear(); pinchDist = 0; tap = null; });
+
+addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom.t = clamp(zoom.t * Math.exp(-e.deltaY * 0.0012), ZMIN, ZMAX);
+}, { passive: false });
+addEventListener('dblclick', resetView);
+addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
 let paused = false, t = 0, last = performance.now();
-addEventListener('keydown', e => { if (e.key === ' ') { paused = !paused; e.preventDefault(); } });
+addEventListener('keydown', e => {
+  if (e.key === ' ') { paused = !paused; e.preventDefault(); }
+  else if (e.key === '+' || e.key === '=') { zoom.t = clamp(zoom.t * 1.12, ZMIN, ZMAX); e.preventDefault(); }
+  else if (e.key === '-' || e.key === '_') { zoom.t = clamp(zoom.t / 1.12, ZMIN, ZMAX); e.preventDefault(); }
+  else if (e.key === '0') resetView();
+});
 
 function frameLoop(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!paused) t += dt;
   mouse.x += (mouse.tx - mouse.x) * 0.05; mouse.y += (mouse.ty - mouse.y) * 0.05;
-  const ay = Math.sin(t * 0.23) * 0.10 + mouse.x * 0.28, ax = Math.sin(t * 0.17 + 1) * 0.04 + mouse.y * 0.16;
+  drag.x += (drag.tx - drag.x) * 0.14; drag.y += (drag.ty - drag.y) * 0.14;
+  zoom.v += (zoom.t - zoom.v) * 0.14;
+  const ay = Math.sin(t * 0.23) * 0.10 + mouse.x * 0.28 + drag.x;
+  const ax = Math.sin(t * 0.17 + 1) * 0.04 + mouse.y * 0.16 + drag.y;
   const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
   // R = Rx * Ry  (column-major)
   const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
@@ -420,9 +517,9 @@ function frameLoop(now) {
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.uniformMatrix3fv(U.uR, false, R);
   gl.uniform1f(U.uT, t); gl.uniform1f(U.uAsp, asp);
-  gl.uniform1f(U.uF, Math.min(6 / 2.5, 6 * asp / 2.85));
-  gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5));
-  gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
+  gl.uniform1f(U.uF, Math.min(6 / 2.5, 6 * asp / 2.85) * zoom.v);
+  gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5) * zoom.v);
+  gl.uniform1f(U.uHair, 0);   // no wind math for the main points or connection lines
 
   gl.disable(gl.BLEND); gl.depthMask(true);
   gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uBias, 0);
@@ -432,6 +529,7 @@ function frameLoop(now) {
   gl.uniform1f(U.uAlpha, 0.2);
   bind(B.conn); gl.drawArrays(gl.LINES, 0, B.conn.n);
   gl.uniform1f(U.uAlpha, 0.7); gl.uniform1f(U.uBias, 0.004);
+  gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
   bind(B.hair); gl.drawArrays(gl.LINES, 0, B.hair.n);
   requestAnimationFrame(frameLoop);
 }
