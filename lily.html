@@ -353,9 +353,50 @@ function buildScene() {
 }
 buildScene();
 
+// ---- responsive auto-framing ----------------------------------------------
+// Sample the final point cloud across the idle sway range, then fit the whole
+// bouquet to whatever viewport we get and centre it horizontally. This makes
+// it fill phone screens edge-to-edge instead of a hard-coded zoom divisor.
+const FIT_MARGIN = 0.95;
+let FIT = null;
+function computeFit() {
+  const total = PTS.length / 11;
+  const step = Math.max(1, Math.floor(total / 40000));
+  const AY = [-0.13, -0.065, 0, 0.065, 0.13];
+  const AX = [-0.06, 0, 0.06];
+  const rots = [];
+  for (const ay of AY) for (const ax of AX) {
+    const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+    rots.push([cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy]);
+  }
+  // pass 1: horizontal centre of the neutral view
+  let minC = Infinity, maxC = -Infinity;
+  const N = rots[7];                                   // AY=0, AX=0
+  for (let i = 0; i < PTS.length; i += 11 * step) {
+    const px = PTS[i], py = PTS[i + 1], pz = PTS[i + 2];
+    const c = 6 - (N[2] * px + N[5] * py + N[8] * pz); if (c < 0.5) continue;
+    const v = (N[0] * px + N[3] * py + N[6] * pz) / c;
+    if (v < minC) minC = v; if (v > maxC) maxC = v;
+  }
+  const cx0 = (minC + maxC) * 0.5;
+  // pass 2: worst-case half-extents over the whole sway range
+  let maxX = 0, maxY = 0;
+  for (const R of rots) {
+    for (let i = 0; i < PTS.length; i += 11 * step) {
+      const px = PTS[i], py = PTS[i + 1], pz = PTS[i + 2];
+      const c = 6 - (R[2] * px + R[5] * py + R[8] * pz); if (c < 0.5) continue;
+      const ex = Math.abs((R[0] * px + R[3] * py + R[6] * pz) / c - cx0);
+      const ey = Math.abs((R[1] * px + R[4] * py + R[7] * pz + 0.22) / c);
+      if (ex > maxX) maxX = ex; if (ey > maxY) maxY = ey;
+    }
+  }
+  FIT = { maxX: Math.max(maxX, 1e-4), maxY: Math.max(maxY, 1e-4), cx: cx0 };
+}
+computeFit();
+
 const VS = `
 attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
-uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uOffX;
 varying vec4 vC;
 vec3 flow(vec3 p, float t){
   return vec3(
@@ -378,7 +419,7 @@ void main(){
   }
   vec3 q = uR * p;
   float w = 6.0 - q.z;
-  gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
+  gl_Position = vec4(q.x*uF/uAsp + uOffX*w, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
   gl_PointSize = uPs * 6.0 / w;
   vC = vec4(aCol, uAlpha * (1.0 - 0.45*tip));
 }`;
@@ -388,7 +429,7 @@ const prog = gl.createProgram();
 gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
 gl.linkProgram(prog); gl.useProgram(prog);
 const loc = {}; for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
-const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair']) U[n] = gl.getUniformLocation(prog, n);
+const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair', 'uOffX']) U[n] = gl.getUniformLocation(prog, n);
 
 function buf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return { b, n: arr.length / 11 }; }
 const B = { pts: buf(PTS), hair: buf(HAIR), conn: buf(CONN) };
@@ -517,7 +558,9 @@ function frameLoop(now) {
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.uniformMatrix3fv(U.uR, false, R);
   gl.uniform1f(U.uT, t); gl.uniform1f(U.uAsp, asp);
-  gl.uniform1f(U.uF, Math.min(6 / 2.5, 6 * asp / 2.85) * zoom.v);
+  const fitF = FIT ? Math.min(FIT_MARGIN * asp / FIT.maxX, FIT_MARGIN / FIT.maxY) * zoom.v : 2.4;
+  gl.uniform1f(U.uF, fitF);
+  gl.uniform1f(U.uOffX, FIT ? -FIT.cx * fitF / asp : 0);
   gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5) * zoom.v);
   gl.uniform1f(U.uHair, 0);   // no wind math for the main points or connection lines
 

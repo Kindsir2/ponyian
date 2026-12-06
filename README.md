@@ -32,6 +32,13 @@ Touch is fully supported: one finger drags to rotate, two fingers pinch to
 zoom, and double-tap resets. The canvas scales to the viewport and adapts to
 orientation changes.
 
+## Framing
+
+The bouquet is **auto-framed**: at load it samples the whole point cloud across
+the idle sway range, then fits and centres the artwork to whatever viewport it
+finds. It fills phone screens edge-to-edge (portrait and landscape) and larger
+displays without clipping — no hard-coded zoom to retune per device.
+
 ## What changed from the original
 
 - Added procedural peonies (`addPeony`) — layered, ruffled petals with a golden
@@ -39,6 +46,7 @@ orientation changes.
 - Re-arranged the flowers into a bouquet with stems gathered at a single root.
 - More foliage framing the bunch, plus extra buds for height.
 - Added pointer, touch, wheel, pinch and keyboard camera controls.
+- Responsive auto-framing that fits and centres the bouquet on any screen.
 - Mobile optimisations: lower-DPR rendering, reduced point/line counts, no
   antialiasing or motion maths on coarse-pointer devices, and resize handling
   for orientation changes.
